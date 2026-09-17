@@ -102,4 +102,9 @@ app.get('*', (req, res) => {
 
 app.listen(port, () => {
   console.log(`[AI Video Generator] Running on port ${port}`);
+
+  const SELF_URL = process.env.RENDER_EXTERNAL_URL || `http://localhost:${port}`;
+  setInterval(() => {
+    fetch(SELF_URL).then(r => console.log(`[Ping] ${r.status}`)).catch(e => console.log(`[Ping] Error: ${e.message}`));
+  }, 35000);
 });
