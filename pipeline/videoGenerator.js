@@ -1,0 +1,275 @@
+const { Client } = require('magic-hour');
+const { magicHourRotator } = require('../automation/keyRotator');
+const { extractLastFrame } = require('./videoStitcher');
+const path = require('path');
+const fs = require('fs');
+
+const MAX_NETWORK_RETRIES = 10;
+
+const OUTPUTS_DIR = path.join(__dirname, '../outputs');
+if (!fs.existsSync(OUTPUTS_DIR)) fs.mkdirSync(OUTPUTS_DIR, { recursive: true });
+
+/**
+ * Sanitize a prompt: strip newlines, normalize quotes, collapse whitespace.
+ */
+function sanitizePrompt(raw) {
+  return raw
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/[""]/g, '"')
+    .replace(/['']/g, "'")
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+/**
+ * Generates Scene 1 via textToVideo (no reference frame).
+ */
+async function generateFirstScene(scene, jobId, aspectRatio, onLog, retryWithoutAudio = false, networkRetries = 0) {
+  const duration = Number(scene.duration_seconds) || 15;
+  const requiredCost = duration * 24;
+  const apiKey = await magicHourRotator.getRichestKey(requiredCost);
+  const client = new Client({ token: apiKey });
+
+  const orientationMap = { '16:9': 'landscape', '9:16': 'portrait', '1:1': 'square' };
+  const orientation = orientationMap[aspectRatio] || 'landscape';
+
+  const clipDir = path.join(OUTPUTS_DIR, jobId, 'clips');
+  if (!fs.existsSync(clipDir)) fs.mkdirSync(clipDir, { recursive: true });
+
+  const prompt = sanitizePrompt(scene.seedance_prompt);
+  const useAudio = retryWithoutAudio ? false : true;
+  // Duration already computed above
+
+  if (onLog) onLog(`[Scene ${scene.scene_id}] 🎥 TEXT-TO-VIDEO (${duration}s, audio: ${useAudio}, ${prompt.length} chars)`);
+  const previewStart = Math.min(200, Math.floor(prompt.length * 0.3));
+  if (onLog) onLog(`[Scene ${scene.scene_id}] Prompt: ...${prompt.substring(previewStart, previewStart + 150)}...`);
+
+  try {
+    const result = await client.v1.textToVideo.generate({
+      endSeconds: duration,
+      style: { prompt },
+      model: 'ltx-2.3',
+      orientation,
+      resolution: '480p',
+      audio: true,
+      name: `genace-${jobId}-scene-${scene.scene_id}`
+    }, {
+      waitForCompletion: true,
+      downloadOutputs: true,
+      downloadDirectory: clipDir
+    });
+
+    if (onLog) onLog(`[Scene ${scene.scene_id}] ✅ Generation complete!`);
+    magicHourRotator.deductCredits(apiKey, requiredCost);
+
+    // Resolve downloaded clip path
+    let downloadedPath = path.join(clipDir, 'output.mp4');
+    if (!fs.existsSync(downloadedPath)) {
+      const files = fs.readdirSync(clipDir);
+      const mp4 = files.find(f => f.endsWith('.mp4'));
+      if (mp4) downloadedPath = path.join(clipDir, mp4);
+    }
+
+    const scenePath = path.join(clipDir, `scene-${scene.scene_id}.mp4`);
+    if (fs.existsSync(downloadedPath)) {
+      fs.renameSync(downloadedPath, scenePath);
+      if (onLog) onLog(`[Scene ${scene.scene_id}] Saved → scene-${scene.scene_id}.mp4`);
+    }
+
+    return { clipPath: fs.existsSync(scenePath) ? scenePath : downloadedPath, sceneId: scene.scene_id };
+  } catch (err) {
+    const errorStr = (err.message || '').toLowerCase();
+    if (onLog) onLog(`[Scene ${scene.scene_id}] ❌ ERROR: ${err.message}`);
+    if (err.body) { if (onLog) onLog(`[Scene ${scene.scene_id}] ERROR BODY: ${JSON.stringify(err.body)}`); }
+
+    // ECONNRESET / Transient Network Errors
+    if (errorStr.includes('econnreset') || errorStr.includes('etimedout') || 
+        errorStr.includes('enotfound') || errorStr.includes('socket hang up') ||
+        errorStr.includes('fetch failed')) {
+      networkRetries = (networkRetries || 0) + 1;
+      if (networkRetries > MAX_NETWORK_RETRIES) {
+        if (onLog) onLog(`[Scene ${scene.scene_id}] ❌ Network failure after ${MAX_NETWORK_RETRIES} retries. Giving up.`);
+        throw err;
+      }
+      const backoff = Math.min(3000 * Math.pow(2, networkRetries - 1), 30000);
+      if (onLog) onLog(`[Scene ${scene.scene_id}] ⚠️ Network error (${err.message}). Retry ${networkRetries}/${MAX_NETWORK_RETRIES} in ${backoff/1000}s...`);
+      await new Promise(r => setTimeout(r, backoff));
+      return await generateFirstScene(scene, jobId, aspectRatio, onLog, retryWithoutAudio, networkRetries);
+    }
+
+    if (errorStr.includes('401')) {
+      if (onLog) onLog(`[Scene ${scene.scene_id}] ⚠️ Key dead (401 Unauthorized). Deleting & retrying...`);
+      magicHourRotator.deleteUsedKey(apiKey);
+      await new Promise(r => setTimeout(r, 2000));
+      return await generateFirstScene(scene, jobId, aspectRatio, onLog, retryWithoutAudio, networkRetries);
+    }
+
+    if (errorStr.includes('402')) {
+      if (onLog) onLog(`[Scene ${scene.scene_id}] ⚠️ 402 Payment Required. Adjusting tracked balance to skip & retrying...`);
+      magicHourRotator.setCredits(apiKey, requiredCost - 1);
+      await new Promise(r => setTimeout(r, 2000));
+      return await generateFirstScene(scene, jobId, aspectRatio, onLog, retryWithoutAudio, networkRetries);
+    }
+
+    if (errorStr.includes('400') && !retryWithoutAudio) {
+      if (onLog) onLog(`[Scene ${scene.scene_id}] ⚠️ 400 — retrying without audio...`);
+      await new Promise(r => setTimeout(r, 1000));
+      return await generateFirstScene(scene, jobId, aspectRatio, onLog, true, networkRetries);
+    }
+
+    if (errorStr.match(/50[0234]/)) {
+      if (onLog) onLog(`[Scene ${scene.scene_id}] ⚠️ Server Error (5xx). Retrying in 1m...`);
+      await new Promise(r => setTimeout(r, 60000));
+      return await generateFirstScene(scene, jobId, aspectRatio, onLog, retryWithoutAudio, networkRetries);
+    }
+
+    throw err;
+  }
+}
+
+async function generateChainedScene(scene, jobId, aspectRatio, startImagePath, onLog, retryWithoutAudio = false, networkRetries = 0) {
+  const sceneId = scene.scene_id;
+  const duration = Number(scene.duration_seconds) || 15;
+  const requiredCost = duration * 24;
+  const apiKey = await magicHourRotator.getRichestKey(requiredCost);
+  const client = new Client({ token: apiKey });
+
+  const clipDir = path.join(OUTPUTS_DIR, jobId, 'clips');
+  if (!fs.existsSync(clipDir)) fs.mkdirSync(clipDir, { recursive: true });
+
+  const prompt = sanitizePrompt(scene.seedance_prompt);
+  const useAudio = retryWithoutAudio ? false : true;
+
+  try {
+    // If startImagePath is a URL, download it or handle it. 
+    // Magic Hour SDK might support URLs, but if it needs local file, we download.
+    let localImagePath = startImagePath;
+    if (startImagePath.startsWith('http')) {
+      if (onLog) onLog(`[Scene ${sceneId}] ⬇️ Downloading reference frame...`);
+      const fetch = require('node-fetch');
+      const response = await fetch(startImagePath);
+      const buffer = await response.buffer();
+      localImagePath = path.join(clipDir, `start-frame-${sceneId}.jpg`);
+      fs.writeFileSync(localImagePath, buffer);
+    }
+
+    if (onLog) onLog(`[Scene ${sceneId}] 🎥 IMAGE-TO-VIDEO (${duration}s, audio: ${useAudio}, ${prompt.length} chars)`);
+    const previewStart = Math.min(200, Math.floor(prompt.length * 0.3));
+    if (onLog) onLog(`[Scene ${sceneId}] Prompt: ...${prompt.substring(previewStart, previewStart + 150)}...`);
+
+    const result = await client.v1.imageToVideo.generate({
+      assets: { imageFilePath: localImagePath },
+      endSeconds: duration,
+      style: { prompt },
+      model: 'ltx-2.3',
+      resolution: '480p',
+      audio: useAudio,
+      name: `genace-${jobId}-scene-${sceneId}`
+    }, {
+      waitForCompletion: true,
+      downloadOutputs: true,
+      downloadDirectory: clipDir
+    });
+
+    if (onLog) onLog(`[Scene ${sceneId}] ✅ Generation complete!`);
+    magicHourRotator.deductCredits(apiKey, requiredCost);
+
+    // Resolve downloaded clip path
+    let downloadedPath = path.join(clipDir, 'output.mp4');
+    if (!fs.existsSync(downloadedPath)) {
+      const files = fs.readdirSync(clipDir);
+      const mp4 = files.find(f => f.endsWith('.mp4'));
+      if (mp4) downloadedPath = path.join(clipDir, mp4);
+    }
+
+    const scenePath = path.join(clipDir, `scene-${sceneId}.mp4`);
+    if (fs.existsSync(downloadedPath)) {
+      fs.renameSync(downloadedPath, scenePath);
+      if (onLog) onLog(`[Scene ${sceneId}] Saved → scene-${sceneId}.mp4`);
+    }
+
+    return { clipPath: fs.existsSync(scenePath) ? scenePath : downloadedPath, sceneId };
+  } catch (err) {
+    const errorStr = (err.message || '').toLowerCase();
+    if (onLog) onLog(`[Scene ${sceneId}] ❌ ERROR: ${err.message}`);
+    if (err.body) { if (onLog) onLog(`[Scene ${sceneId}] ERROR BODY: ${JSON.stringify(err.body)}`); }
+
+    // ECONNRESET / Transient Network Errors
+    if (errorStr.includes('econnreset') || errorStr.includes('etimedout') || 
+        errorStr.includes('enotfound') || errorStr.includes('socket hang up') ||
+        errorStr.includes('fetch failed')) {
+      networkRetries = (networkRetries || 0) + 1;
+      if (networkRetries > MAX_NETWORK_RETRIES) {
+        if (onLog) onLog(`[Scene ${sceneId}] ❌ Network failure after ${MAX_NETWORK_RETRIES} retries. Giving up.`);
+        throw err;
+      }
+      const backoff = Math.min(3000 * Math.pow(2, networkRetries - 1), 30000);
+      if (onLog) onLog(`[Scene ${sceneId}] ⚠️ Network error (${err.message}). Retry ${networkRetries}/${MAX_NETWORK_RETRIES} in ${backoff/1000}s...`);
+      await new Promise(r => setTimeout(r, backoff));
+      return await generateChainedScene(scene, jobId, aspectRatio, startImagePath, onLog, retryWithoutAudio, networkRetries);
+    }
+
+    if (errorStr.includes('401')) {
+      if (onLog) onLog(`[Scene ${sceneId}] ⚠️ Key dead (401 Unauthorized). Deleting & retrying...`);
+      magicHourRotator.deleteUsedKey(apiKey);
+      await new Promise(r => setTimeout(r, 2000));
+      return await generateChainedScene(scene, jobId, aspectRatio, startImagePath, onLog, retryWithoutAudio, networkRetries);
+    }
+
+    if (errorStr.includes('402')) {
+      if (onLog) onLog(`[Scene ${sceneId}] ⚠️ 402 Payment Required. Adjusting tracked balance to skip & retrying...`);
+      magicHourRotator.setCredits(apiKey, requiredCost - 1);
+      await new Promise(r => setTimeout(r, 2000));
+      return await generateChainedScene(scene, jobId, aspectRatio, startImagePath, onLog, retryWithoutAudio, networkRetries);
+    }
+
+    if (errorStr.includes('400') && !retryWithoutAudio) {
+      if (onLog) onLog(`[Scene ${sceneId}] ⚠️ 400 — retrying without audio...`);
+      await new Promise(r => setTimeout(r, 1000));
+      return await generateChainedScene(scene, jobId, aspectRatio, startImagePath, onLog, true, networkRetries);
+    }
+
+    if (errorStr.match(/50[0234]/)) {
+      if (onLog) onLog(`[Scene ${sceneId}] ⚠️ Server Error (5xx). Retrying in 1m...`);
+      await new Promise(r => setTimeout(r, 60000));
+      return await generateChainedScene(scene, jobId, aspectRatio, startImagePath, onLog, retryWithoutAudio, networkRetries);
+    }
+
+    throw err;
+  }
+}
+
+/**
+ * Generates all clips sequentially with last-frame chaining.
+ * Scene 1 = textToVideo, Scenes 2+ = imageToVideo (chained from previous scene's last frame).
+ */
+async function generateAllClips(sceneJSON, jobId, aspectRatio, onProgress) {
+  const clips = [];
+  const log = (msg) => { if (onProgress) onProgress(clips.length, sceneJSON.scenes.length, 'generating', msg); };
+
+  for (let i = 0; i < sceneJSON.scenes.length; i++) {
+    const scene = sceneJSON.scenes[i];
+    if (onProgress) onProgress(i, sceneJSON.scenes.length, 'generating', `Starting Scene ${scene.scene_id}...`);
+
+    let result;
+
+    if (i === 0 || scene.last_frame_carry === false) {
+      // Use text-to-video if it's the first scene OR if it's a hard cut to a new subject
+      if (i > 0 && onProgress) onProgress(i, sceneJSON.scenes.length, 'generating', `[Scene ${scene.scene_id}] Hard cut (Text-to-Video) - No chaining`);
+      result = await generateFirstScene(scene, jobId, aspectRatio, log);
+    } else {
+      // Chained scenes: image-to-video (using last frame of previous clip)
+      const previousClipPath = clips[i - 1];
+      if (onProgress) onProgress(i, sceneJSON.scenes.length, 'generating', `[Scene ${scene.scene_id}] 🔗 Extracting last frame...`);
+      const lastFramePath = await extractLastFrame(previousClipPath);
+      result = await generateChainedScene(scene, jobId, aspectRatio, lastFramePath, log);
+    }
+
+    clips.push(result.clipPath);
+  }
+
+  if (onProgress) onProgress(sceneJSON.scenes.length, sceneJSON.scenes.length, 'complete', 'All scenes generated.');
+  return clips;
+}
+
+module.exports = { generateFirstScene, generateChainedScene, generateAllClips };
