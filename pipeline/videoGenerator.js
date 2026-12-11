@@ -25,35 +25,45 @@ function sanitizePrompt(raw) {
  * Generates Scene 1 via textToVideo (no reference frame).
  */
 async function generateFirstScene(scene, jobId, aspectRatio, onLog, retryWithoutAudio = false, networkRetries = 0) {
-  const duration = Number(scene.duration_seconds) || 15;
+  const duration = Number(scene.duration_seconds) || 5;
+  const model = scene.model === 'minimax-h3' ? 'minimax-h3' : 'ltx-2.5';
   const requiredCost = duration * 24;
   const apiKey = await magicHourRotator.getRichestKey(requiredCost);
   const client = new Client({ token: apiKey });
 
-  const orientationMap = { '16:9': 'landscape', '9:16': 'portrait', '1:1': 'square' };
-  const orientation = orientationMap[aspectRatio] || 'landscape';
+  const outputAspectRatio = ['16:9', '9:16', '1:1'].includes(aspectRatio) ? aspectRatio : '16:9';
 
   const clipDir = path.join(OUTPUTS_DIR, jobId, 'clips');
   if (!fs.existsSync(clipDir)) fs.mkdirSync(clipDir, { recursive: true });
 
   const prompt = sanitizePrompt(scene.seedance_prompt);
-  const useAudio = retryWithoutAudio ? false : true;
+  const useAudio = retryWithoutAudio ? false : scene.audio !== false;
   // Duration already computed above
 
-  if (onLog) onLog(`[Scene ${scene.scene_id}] 🎥 TEXT-TO-VIDEO (${duration}s, audio: ${useAudio}, ${prompt.length} chars)`);
+  if (onLog) onLog(`[Scene ${scene.scene_id}] 🎥 TEXT-TO-VIDEO · ${model} (${duration}s, audio: ${useAudio}, ${(scene.references || []).length} references)`);
   const previewStart = Math.min(200, Math.floor(prompt.length * 0.3));
   if (onLog) onLog(`[Scene ${scene.scene_id}] Prompt: ...${prompt.substring(previewStart, previewStart + 150)}...`);
 
   try {
-    const result = await client.v1.textToVideo.generate({
+    const references = model === 'minimax-h3' && Array.isArray(scene.references)
+      ? await Promise.all(scene.references.map(async (reference) => ({
+          name: reference.name,
+          filePath: await client.v1.files.uploadFile(reference.filePath)
+        })))
+      : [];
+
+    const request = {
       endSeconds: duration,
       style: { prompt },
-      model: 'ltx-2.3',
-      orientation,
-      resolution: '480p',
-      audio: true,
+      model,
+      aspectRatio: outputAspectRatio,
+      resolution: scene.resolution || '480p',
+      audio: useAudio,
       name: `genace-${jobId}-scene-${scene.scene_id}`
-    }, {
+    };
+    if (references.length) request.references = references;
+
+    const result = await client.v1.textToVideo.generate(request, {
       waitForCompletion: true,
       downloadOutputs: true,
       downloadDirectory: clipDir
@@ -129,7 +139,8 @@ async function generateFirstScene(scene, jobId, aspectRatio, onLog, retryWithout
 
 async function generateChainedScene(scene, jobId, aspectRatio, startImagePath, onLog, retryWithoutAudio = false, networkRetries = 0) {
   const sceneId = scene.scene_id;
-  const duration = Number(scene.duration_seconds) || 15;
+  const duration = Number(scene.duration_seconds) || 5;
+  const model = scene.model === 'minimax-h3' ? 'minimax-h3' : 'ltx-2.5';
   const requiredCost = duration * 24;
   const apiKey = await magicHourRotator.getRichestKey(requiredCost);
   const client = new Client({ token: apiKey });
@@ -138,7 +149,7 @@ async function generateChainedScene(scene, jobId, aspectRatio, startImagePath, o
   if (!fs.existsSync(clipDir)) fs.mkdirSync(clipDir, { recursive: true });
 
   const prompt = sanitizePrompt(scene.seedance_prompt);
-  const useAudio = retryWithoutAudio ? false : true;
+  const useAudio = retryWithoutAudio ? false : scene.audio !== false;
 
   try {
     // If startImagePath is a URL, download it or handle it. 
@@ -157,12 +168,18 @@ async function generateChainedScene(scene, jobId, aspectRatio, startImagePath, o
     const previewStart = Math.min(200, Math.floor(prompt.length * 0.3));
     if (onLog) onLog(`[Scene ${sceneId}] Prompt: ...${prompt.substring(previewStart, previewStart + 150)}...`);
 
+    const assets = { imageFilePath: localImagePath };
+    if (scene.end_image_path) {
+      assets.endImageFilePath = await client.v1.files.uploadFile(scene.end_image_path);
+    }
+
     const result = await client.v1.imageToVideo.generate({
-      assets: { imageFilePath: localImagePath },
+      assets,
       endSeconds: duration,
       style: { prompt },
-      model: 'ltx-2.3',
-      resolution: '480p',
+      model,
+      aspectRatio: ['16:9', '9:16', '1:1'].includes(aspectRatio) ? aspectRatio : '16:9',
+      resolution: scene.resolution || '480p',
       audio: useAudio,
       name: `genace-${jobId}-scene-${sceneId}`
     }, {
