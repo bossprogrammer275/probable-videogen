@@ -254,6 +254,31 @@
     .upload-text{font-size:14px;color:var(--text-3);line-height:1.6}
     .upload-text strong{color:var(--text-1)}
 
+    .studio-controls{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin:18px 0}
+    .studio-options{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin:8px 0 22px}
+    .studio-check{display:inline-flex;align-items:center;gap:8px;color:var(--text-2);font-size:13px;cursor:pointer}
+    .studio-check input{accent-color:var(--accent);width:16px;height:16px}
+    .field-hint{font-size:12px;color:var(--text-3);line-height:1.5;margin-top:6px}
+    .reference-panel{border:1px solid var(--border);border-radius:var(--radius);padding:16px;margin:18px 0;background:var(--bg-2)}
+    .reference-heading{display:flex;justify-content:space-between;align-items:flex-start;gap:16px}
+    .reference-heading .btn-action{white-space:nowrap}
+    .reference-count{font-size:11px;color:var(--text-3);margin-left:8px}
+    .reference-empty{width:100%;margin-top:14px;padding:20px;border:1px dashed var(--border);border-radius:var(--radius-sm);background:transparent;color:var(--text-3);cursor:pointer}
+    .reference-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(118px,1fr));gap:10px;margin-top:16px}
+    .reference-card{min-width:0;border:1px solid var(--border);border-radius:var(--radius-sm);overflow:hidden;background:var(--bg-1)}
+    .reference-card img{width:100%;height:96px;object-fit:cover;display:block}
+    .reference-card-footer{display:flex;align-items:center;gap:4px;padding:6px}
+    .reference-name-input{min-width:0;flex:1;width:100%;padding:6px 7px;border:1px solid var(--border);border-radius:5px;background:var(--bg-0);color:var(--text-1);font:600 11px var(--font-body)}
+    .reference-remove{width:24px;height:24px;border:0;border-radius:5px;background:transparent;color:var(--text-3);font-size:17px;cursor:pointer}
+    .reference-remove:hover{color:var(--red)}
+    .reference-filename{padding:0 8px 8px;font-size:10px;color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .reference-error{margin-top:10px;color:var(--red);font-size:12px}
+    .frame-upload-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+    .frame-upload-grid .upload-zone{margin-top:8px}
+    .required-mark,.optional-mark{font-size:10px;color:var(--text-3);font-weight:500;margin-left:6px}
+    .remove-frame{border:0;background:transparent;color:var(--text-3);font-size:11px;padding:0 0 12px;cursor:pointer}
+    .remove-frame:hover{color:var(--red)}
+
     /* ── Gallery ─────────────────────────────────── */
     .gallery{margin-top:48px;border-top:1px solid var(--border);padding-top:32px}
     .gallery-header{display:flex;justify-content:space-between;align-items:center;margin-bottom:20px}
@@ -295,6 +320,10 @@
       .gallery-grid{grid-template-columns:repeat(2,1fr);gap:8px}
     }
     @media(max-width:480px){
+      .studio-controls{grid-template-columns:1fr;gap:10px}
+      .frame-upload-grid{grid-template-columns:1fr}
+      .reference-heading{flex-direction:column}
+      .reference-heading .btn-action{align-self:flex-start}
       .header h1{font-size:24px}
       .header p{font-size:14px}
       .tab-btn{font-size:12px;padding:8px 10px;gap:4px}
@@ -426,7 +455,7 @@
     function deleteImage(id) { const a = load(IMAGES_KEY).filter(i => i.id !== id); save(IMAGES_KEY, a); return a; }
     function clearImages() { save(IMAGES_KEY, []); return []; }
     function getVideos() { return load(VIDEOS_KEY); }
-    function saveVideo(item) { const a = load(VIDEOS_KEY); a.unshift({ id: Date.now().toString(36) + Math.random().toString(36).substring(2,6), url: item.url, prompt: item.prompt, duration: item.duration, aspectRatio: item.aspectRatio, timestamp: Date.now() }); save(VIDEOS_KEY, a); return a; }
+    function saveVideo(item) { const a = load(VIDEOS_KEY); a.unshift({ id: Date.now().toString(36) + Math.random().toString(36).substring(2,6), url: item.url, prompt: item.prompt, duration: item.duration, aspectRatio: item.aspectRatio, model: item.model, referenceCount: item.referenceCount || 0, timestamp: Date.now() }); save(VIDEOS_KEY, a); return a; }
     function deleteVideo(id) { const a = load(VIDEOS_KEY).filter(v => v.id !== id); save(VIDEOS_KEY, a); return a; }
     function clearVideos() { save(VIDEOS_KEY, []); return []; }
 
@@ -439,26 +468,47 @@
       if (onLog) onLog('[Image] Done!');
       return { url: d.url, prompt: d.prompt, aspectRatio: d.aspectRatio };
     }
-    async function apiTextToVideo(prompt, duration, aspectRatio, onLog) {
-      if (onLog) onLog('[Video] Generating...');
-      const r = await fetch('/api/text-to-video', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt, duration, aspectRatio }) });
-      if (!r.ok) { const e = await r.json().catch(() => ({ error: 'HTTP ' + r.status })); throw new Error(e.error); }
+    function fileToDataUrl(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(new Error('Could not read ' + file.name));
+        reader.readAsDataURL(file);
+      });
+    }
+
+    async function apiTextToVideo(prompt, duration, aspectRatio, model, references, audio, onLog) {
+      if (onLog) onLog('[Video] Preparing generation inputs...');
+      const referencePayload = await Promise.all((references || []).map(async reference => ({
+        name: reference.name.trim(),
+        imageData: await fileToDataUrl(reference.file)
+      })));
+      if (onLog && referencePayload.length) onLog('[Video] Uploading ' + referencePayload.length + ' named reference images...');
+      const r = await fetch('/api/text-to-video', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt, duration, aspectRatio, model, audio, references: referencePayload })
+      });
+      if (!r.ok) { const e = await r.json().catch(() => ({ error: 'HTTP ' + r.status })); throw new Error(e.error || 'Video generation failed'); }
       const d = await r.json();
       if (onLog) onLog('[Video] Done!');
-      return { url: d.url, prompt: d.prompt, duration: d.duration, aspectRatio: d.aspectRatio };
+      return { url: d.url, prompt: d.prompt, duration: d.duration, aspectRatio: d.aspectRatio, model: d.model, referenceCount: d.referenceCount };
     }
-    async function apiImageToVideo(imageFile, prompt, duration, onLog) {
-      if (onLog) onLog('[Img2Video] Uploading image...');
-      let imageUrl;
-      if (imageFile instanceof File) {
-        imageUrl = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(imageFile); });
-      } else { imageUrl = imageFile; }
-      if (onLog) onLog('[Img2Video] Generating...');
-      const r = await fetch('/api/image-to-video', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt, duration, imageUrl }) });
-      if (!r.ok) { const e = await r.json().catch(() => ({ error: 'HTTP ' + r.status })); throw new Error(e.error); }
+
+    async function apiImageToVideo(imageFile, endImageFile, prompt, duration, aspectRatio, model, audio, onLog) {
+      if (onLog) onLog('[Img2Video] Preparing images...');
+      const imageData = await fileToDataUrl(imageFile);
+      const endImageData = endImageFile ? await fileToDataUrl(endImageFile) : null;
+      if (onLog) onLog('[Img2Video] Generating with ' + model + '...');
+      const r = await fetch('/api/image-to-video', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt, duration, imageData, endImageData, aspectRatio, model, audio })
+      });
+      if (!r.ok) { const e = await r.json().catch(() => ({ error: 'HTTP ' + r.status })); throw new Error(e.error || 'Video generation failed'); }
       const d = await r.json();
       if (onLog) onLog('[Img2Video] Done!');
-      return { url: d.url, prompt: d.prompt, duration: d.duration };
+      return { url: d.url, prompt: d.prompt, duration: d.duration, aspectRatio: d.aspectRatio, model: d.model, hasEndFrame: d.hasEndFrame };
     }
 
     /* ── Components ──────────────────────────────── */
@@ -511,36 +561,97 @@
 
     function TextToVideo({ onResult }) {
       const [prompt, setPrompt] = useState('');
+      const [model, setModel] = useState('ltx-2.5');
       const [duration, setDuration] = useState('5');
       const [ratio, setRatio] = useState('16:9');
+      const [audio, setAudio] = useState(true);
+      const [references, setReferences] = useState([]);
+      const [referenceError, setReferenceError] = useState('');
       const [loading, setLoading] = useState(false);
       const [result, setResult] = useState(null);
       const [logs, setLogs] = useState([]);
+      const referenceInput = useRef(null);
       const log = (m) => setLogs(p => [...p, m]);
+      const durationChoices = model === 'ltx-2.5' ? [5, 8, 10, 15, 20, 25, 30, 45, 60] : [5, 8, 10, 15, 20, 25, 30];
+
+      const changeModel = (nextModel) => {
+        setModel(nextModel);
+        if (nextModel === 'minimax-h3' && Number(duration) > 30) setDuration('30');
+      };
+
+      const addReferenceFiles = (fileList) => {
+        setReferenceError('');
+        const next = [...references];
+        const used = new Set(next.map(item => item.name.toLowerCase()));
+        Array.from(fileList || []).forEach(file => {
+          if (!file.type.startsWith('image/')) { setReferenceError('Choose image files only.'); return; }
+          if (file.size > 5 * 1024 * 1024) { setReferenceError(file.name + ' is larger than 5 MB.'); return; }
+          if (next.length >= 10) { setReferenceError('MiniMax H3 supports up to 10 references.'); return; }
+          let name = file.name.replace(/\\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '_').replace(/^[^a-zA-Z0-9]+/, '').slice(0, 32);
+          if (!name) name = 'reference' + (next.length + 1);
+          const base = name;
+          let suffix = 2;
+          while (used.has(name.toLowerCase())) { name = base.slice(0, 28) + '_' + suffix++; }
+          used.add(name.toLowerCase());
+          next.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7), file, name, previewUrl: URL.createObjectURL(file) });
+        });
+        setReferences(next);
+        if (referenceInput.current) referenceInput.current.value = '';
+      };
+
+      const removeReference = (id) => {
+        const item = references.find(reference => reference.id === id);
+        if (item) URL.revokeObjectURL(item.previewUrl);
+        setReferences(current => current.filter(reference => reference.id !== id));
+      };
+
+      const updateReferenceName = (id, name) => {
+        const safeName = name.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40);
+        setReferences(current => current.map(reference => reference.id === id ? { ...reference, name: safeName } : reference));
+      };
+
       const handleGenerate = async () => {
         if (!prompt.trim() || loading) return;
-        setLoading(true); setLogs([]); setResult(null);
-        try { const r = await apiTextToVideo(prompt, Number(duration), ratio, log); setResult(r); saveVideo(r); onResult?.(); }
-        catch (e) { log('[Video] ERROR: ' + e.message); }
+        if (model === 'minimax-h3') {
+          const names = references.map(reference => reference.name.toLowerCase());
+          if (references.some(reference => !reference.name) || new Set(names).size !== names.length) {
+            setReferenceError('Reference names must be filled in and unique.');
+            return;
+          }
+        }
+        setLoading(true); setLogs([]); setResult(null); setReferenceError('');
+        try {
+          const selectedReferences = model === 'minimax-h3' ? references : [];
+          const r = await apiTextToVideo(prompt, Number(duration), ratio, model, selectedReferences, audio, log);
+          setResult(r); saveVideo(r); onResult?.();
+        } catch (e) { log('[Video] ERROR: ' + e.message); }
         setLoading(false);
       };
+
       return (
         <React.Fragment>
           <div className="form-group">
             <label className="form-label">Describe your video</label>
-            <textarea className="textarea" value={prompt} onChange={e => setPrompt(e.target.value)} placeholder="A cinematic drone shot flying over misty mountains at golden hour..." rows={3} />
+            <textarea className="textarea" value={prompt} onChange={e => setPrompt(e.target.value)} placeholder="A cinematic tracking shot follows a detective through a rain-soaked Lagos street at night. Natural movement, realistic lighting, subtle film grain..." rows={4} />
+            <div className="field-hint">{model === 'minimax-h3' ? 'Use @referenceName in your prompt to tell MiniMax H3 which uploaded image to follow.' : 'LTX 2.5 uses your prompt and does not accept named reference images in this API workflow.'}</div>
           </div>
-          <div className="controls-row">
+
+          <div className="studio-controls">
             <div className="select-wrap">
-              <label className="form-label">Duration</label>
-              <select className="select" value={duration} onChange={e => setDuration(e.target.value)}>
-                <option value="5">5 seconds</option>
-                <option value="8">8 seconds</option>
-                <option value="10">10 seconds</option>
+              <label className="form-label">Video model</label>
+              <select className="select" value={model} onChange={e => changeModel(e.target.value)}>
+                <option value="ltx-2.5">LTX 2.5 · Fast iteration</option>
+                <option value="minimax-h3">MiniMax H3 · Reference-driven</option>
               </select>
             </div>
             <div className="select-wrap">
-              <label className="form-label">Aspect Ratio</label>
+              <label className="form-label">Duration</label>
+              <select className="select" value={duration} onChange={e => setDuration(e.target.value)}>
+                {durationChoices.map(seconds => <option key={seconds} value={seconds}>{seconds} seconds</option>)}
+              </select>
+            </div>
+            <div className="select-wrap">
+              <label className="form-label">Aspect ratio</label>
               <select className="select" value={ratio} onChange={e => setRatio(e.target.value)}>
                 <option value="16:9">16:9 Landscape</option>
                 <option value="9:16">9:16 Portrait</option>
@@ -548,6 +659,41 @@
               </select>
             </div>
           </div>
+
+          {model === 'minimax-h3' && (
+            <section className="reference-panel">
+              <div className="reference-heading">
+                <div>
+                  <div className="form-label">Reference images <span className="reference-count">{references.length}/10</span></div>
+                  <div className="field-hint">Add characters, costumes, locations or props. Name each image, then mention it with @name in your prompt.</div>
+                </div>
+                <button type="button" className="btn-action" onClick={() => referenceInput.current?.click()}>+ Add images</button>
+              </div>
+              <input ref={referenceInput} type="file" accept="image/png,image/jpeg,image/webp,image/avif,image/heic,image/heif,image/bmp,image/tiff" multiple hidden onChange={e => addReferenceFiles(e.target.files)} />
+              {references.length > 0 && (
+                <div className="reference-grid">
+                  {references.map(reference => (
+                    <div className="reference-card" key={reference.id}>
+                      <img src={reference.previewUrl} alt={reference.name} />
+                      <div className="reference-card-footer">
+                        <input className="reference-name-input" aria-label="Reference name" value={reference.name} onChange={e => updateReferenceName(reference.id, e.target.value)} />
+                        <button type="button" className="reference-remove" onClick={() => removeReference(reference.id)} aria-label="Remove reference">&times;</button>
+                      </div>
+                      <div className="reference-filename">{reference.file.name}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {references.length === 0 && <button type="button" className="reference-empty" onClick={() => referenceInput.current?.click()}>Choose up to 10 reference images</button>}
+              {referenceError && <div className="reference-error">{referenceError}</div>}
+            </section>
+          )}
+
+          <div className="studio-options">
+            <label className="studio-check"><input type="checkbox" checked={audio} onChange={e => setAudio(e.target.checked)} /> Generate with audio</label>
+            <div className="field-hint">Both models support audio. Output is generated at 480p.</div>
+          </div>
+
           <button className="btn-generate" onClick={handleGenerate} disabled={loading || !prompt.trim()}>
             {loading ? <React.Fragment><span className="spinner" /> Generating...</React.Fragment> : <React.Fragment><IconTextVideo /> Generate Video</React.Fragment>}
           </button>
@@ -568,41 +714,97 @@
     function ImageToVideo({ onResult }) {
       const [imageFile, setImageFile] = useState(null);
       const [imagePreview, setImagePreview] = useState(null);
+      const [endImageFile, setEndImageFile] = useState(null);
+      const [endImagePreview, setEndImagePreview] = useState(null);
       const [prompt, setPrompt] = useState('');
+      const [model, setModel] = useState('ltx-2.5');
       const [duration, setDuration] = useState('5');
+      const [ratio, setRatio] = useState('16:9');
+      const [audio, setAudio] = useState(true);
       const [loading, setLoading] = useState(false);
       const [result, setResult] = useState(null);
       const [logs, setLogs] = useState([]);
-      const fileRef = useRef(null);
+      const startFileRef = useRef(null);
+      const endFileRef = useRef(null);
       const log = (m) => setLogs(p => [...p, m]);
-      const handleFile = (f) => { if (!f) return; setImageFile(f); setImagePreview(URL.createObjectURL(f)); };
+      const durationChoices = model === 'ltx-2.5' ? [5, 8, 10, 15, 20, 25, 30, 45, 60] : [5, 8, 10, 15, 20, 25, 30];
+
+      const setFrame = (file, isEndFrame) => {
+        if (!file) return;
+        if (!file.type.startsWith('image/')) { log('[Upload] Choose an image file.'); return; }
+        if (file.size > 5 * 1024 * 1024) { log('[Upload] Images must be smaller than 5 MB.'); return; }
+        const previewUrl = URL.createObjectURL(file);
+        if (isEndFrame) {
+          if (endImagePreview) URL.revokeObjectURL(endImagePreview);
+          setEndImageFile(file); setEndImagePreview(previewUrl);
+        } else {
+          if (imagePreview) URL.revokeObjectURL(imagePreview);
+          setImageFile(file); setImagePreview(previewUrl);
+        }
+      };
+
       const handleGenerate = async () => {
         if (!imageFile || !prompt.trim() || loading) return;
         setLoading(true); setLogs([]); setResult(null);
-        try { const r = await apiImageToVideo(imageFile, prompt, Number(duration), log); setResult(r); saveVideo(r); onResult?.(); }
-        catch (e) { log('[Video] ERROR: ' + e.message); }
+        try {
+          const r = await apiImageToVideo(imageFile, endImageFile, prompt, Number(duration), ratio, model, audio, log);
+          setResult(r); saveVideo(r); onResult?.();
+        } catch (e) { log('[Video] ERROR: ' + e.message); }
         setLoading(false);
       };
+
       return (
         <React.Fragment>
-          <div className={'upload-zone' + (imagePreview ? ' has-image' : '')} onClick={() => fileRef.current?.click()} onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); handleFile(e.dataTransfer.files[0]); }}>
-            {imagePreview ? <img src={imagePreview} alt="Preview" /> : <React.Fragment><div className="upload-icon"><IconUpload /></div><div className="upload-text"><strong>Click to upload</strong> or drag and drop<br/>PNG, JPG, WEBP</div></React.Fragment>}
-            <input ref={fileRef} type="file" accept="image/*" hidden onChange={e => handleFile(e.target.files[0])} />
+          <div className="frame-upload-grid">
+            <div className="frame-upload-column">
+              <label className="form-label">Starting image <span className="required-mark">Required</span></label>
+              <div className={'upload-zone' + (imagePreview ? ' has-image' : '')} onClick={() => startFileRef.current?.click()} onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); setFrame(e.dataTransfer.files[0], false); }}>
+                {imagePreview ? <img src={imagePreview} alt="Starting frame preview" /> : <React.Fragment><div className="upload-icon"><IconUpload /></div><div className="upload-text"><strong>Choose starting image</strong><br/>PNG, JPG, WEBP · Max 5 MB</div></React.Fragment>}
+                <input ref={startFileRef} type="file" accept="image/png,image/jpeg,image/webp,image/avif,image/heic,image/heif,image/bmp,image/tiff" hidden onChange={e => setFrame(e.target.files[0], false)} />
+              </div>
+            </div>
+            <div className="frame-upload-column">
+              <label className="form-label">Ending image <span className="optional-mark">Optional</span></label>
+              <div className={'upload-zone' + (endImagePreview ? ' has-image' : '')} onClick={() => endFileRef.current?.click()} onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); setFrame(e.dataTransfer.files[0], true); }}>
+                {endImagePreview ? <img src={endImagePreview} alt="Ending frame preview" /> : <React.Fragment><div className="upload-icon"><IconUpload /></div><div className="upload-text"><strong>Choose ending image</strong><br/>Guide the final frame · Optional</div></React.Fragment>}
+                <input ref={endFileRef} type="file" accept="image/png,image/jpeg,image/webp,image/avif,image/heic,image/heif,image/bmp,image/tiff" hidden onChange={e => setFrame(e.target.files[0], true)} />
+              </div>
+              {endImageFile && <button type="button" className="remove-frame" onClick={() => { URL.revokeObjectURL(endImagePreview); setEndImageFile(null); setEndImagePreview(null); }}>Remove ending image</button>}
+            </div>
           </div>
+
           <div className="form-group">
             <label className="form-label">Animation prompt</label>
-            <textarea className="textarea" value={prompt} onChange={e => setPrompt(e.target.value)} placeholder="Slowly zoom into the center of the image with cinematic movement..." rows={3} />
+            <textarea className="textarea" value={prompt} onChange={e => setPrompt(e.target.value)} placeholder="The camera slowly pushes in as the character turns towards the light. Preserve the subject's appearance and clothing..." rows={3} />
           </div>
-          <div className="controls-row">
+          <div className="studio-controls">
+            <div className="select-wrap">
+              <label className="form-label">Video model</label>
+              <select className="select" value={model} onChange={e => { setModel(e.target.value); if (e.target.value === 'minimax-h3' && Number(duration) > 30) setDuration('30'); }}>
+                <option value="ltx-2.5">LTX 2.5 · Fast iteration</option>
+                <option value="minimax-h3">MiniMax H3 · Native audio</option>
+              </select>
+            </div>
             <div className="select-wrap">
               <label className="form-label">Duration</label>
               <select className="select" value={duration} onChange={e => setDuration(e.target.value)}>
-                <option value="5">5 seconds</option>
-                <option value="8">8 seconds</option>
-                <option value="10">10 seconds</option>
+                {durationChoices.map(seconds => <option key={seconds} value={seconds}>{seconds} seconds</option>)}
+              </select>
+            </div>
+            <div className="select-wrap">
+              <label className="form-label">Aspect ratio</label>
+              <select className="select" value={ratio} onChange={e => setRatio(e.target.value)}>
+                <option value="16:9">16:9 Landscape</option>
+                <option value="9:16">9:16 Portrait</option>
+                <option value="1:1">1:1 Square</option>
               </select>
             </div>
           </div>
+          <div className="studio-options">
+            <label className="studio-check"><input type="checkbox" checked={audio} onChange={e => setAudio(e.target.checked)} /> Generate with audio</label>
+            <div className="field-hint">Use the ending image to guide the final frame when supported by the selected model.</div>
+          </div>
+
           <button className="btn-generate" onClick={handleGenerate} disabled={loading || !imageFile || !prompt.trim()}>
             {loading ? <React.Fragment><span className="spinner" /> Generating...</React.Fragment> : <React.Fragment><IconImgVideo /> Generate Video</React.Fragment>}
           </button>
@@ -643,7 +845,7 @@
                 )}
                 <div className="gallery-card-body">
                   <div className="gallery-card-prompt">{item.prompt}</div>
-                  <div className="gallery-card-meta">{item.aspectRatio || ''} {item.duration ? item.duration + 's' : ''} · {new Date(item.timestamp).toLocaleDateString()}</div>
+                  <div className="gallery-card-meta">{item.model || ''} · {item.aspectRatio || ''} {item.duration ? item.duration + 's' : ''}{item.referenceCount ? ' · ' + item.referenceCount + ' refs' : ''} · {new Date(item.timestamp).toLocaleDateString()}</div>
                 </div>
                 <div className="gallery-card-actions">
                   {item.url && <button onClick={() => { const a = document.createElement('a'); a.href = item.url; a.download = type === 'images' ? 'aivg-image.png' : 'aivg-video.mp4'; a.click(); }}><IconDownload /> Download</button>}
