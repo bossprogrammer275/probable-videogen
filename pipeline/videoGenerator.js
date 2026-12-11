@@ -21,28 +21,6 @@ function sanitizePrompt(raw) {
     .trim();
 }
 
-/**
- * Magic Hour requires every named reference to be mentioned as @name in the prompt.
- * Add missing mentions automatically so users do not have to remember the syntax.
- */
-function applyNamedReferences(prompt, references) {
-  if (!Array.isArray(references) || references.length === 0) return prompt;
-
-  const missing = references.filter((reference) => {
-    const mention = `@${String(reference.name || '').toLowerCase()}`;
-    return mention !== '@' && !prompt.toLowerCase().includes(mention);
-  });
-
-  if (missing.length === 0) return prompt;
-
-  const mentions = missing.map((reference) => `@${reference.name}`).join(', ');
-  return [
-    prompt,
-    '',
-    `Visual references: ${mentions}. Use each referenced image as visual guidance for the matching subject, object, or environment. Preserve its recognizable visual details throughout the shot.`
-  ].join('\n');
-}
-
 async function getApiErrorDetails(error) {
   if (error && error.body) return error.body;
   const response = error && error.response;
@@ -77,7 +55,7 @@ async function generateFirstScene(scene, jobId, aspectRatio, onLog, retryWithout
   const clipDir = path.join(OUTPUTS_DIR, jobId, 'clips');
   if (!fs.existsSync(clipDir)) fs.mkdirSync(clipDir, { recursive: true });
 
-  const prompt = applyNamedReferences(sanitizePrompt(scene.seedance_prompt), scene.references);
+  const prompt = sanitizePrompt(scene.seedance_prompt);
   const useAudio = retryWithoutAudio ? false : scene.audio !== false;
   // Duration already computed above
 
