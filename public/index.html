@@ -633,7 +633,7 @@
           <div className="form-group">
             <label className="form-label">Describe your video</label>
             <textarea className="textarea" value={prompt} onChange={e => setPrompt(e.target.value)} placeholder="A cinematic tracking shot follows a detective through a rain-soaked Lagos street at night. Natural movement, realistic lighting, subtle film grain..." rows={4} />
-            <div className="field-hint">{model === 'minimax-h3' ? 'Reference images are attached automatically as named visual references. Their names are added to the generation prompt for you.' : 'LTX 2.5 uses your prompt and does not accept named reference images in this API workflow.'}</div>
+            <div className="field-hint">{model === 'minimax-h3' ? 'Use @referenceName in your prompt to tell MiniMax H3 which uploaded image to follow.' : 'LTX 2.5 uses your prompt and does not accept named reference images in this API workflow.'}</div>
           </div>
 
           <div className="studio-controls">
