@@ -587,7 +587,7 @@
           if (!file.type.startsWith('image/')) { setReferenceError('Choose image files only.'); return; }
           if (file.size > 5 * 1024 * 1024) { setReferenceError(file.name + ' is larger than 5 MB.'); return; }
           if (next.length >= 10) { setReferenceError('MiniMax H3 supports up to 10 references.'); return; }
-          let name = file.name.replace(/\\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '_').replace(/^[^a-zA-Z0-9]+/, '').slice(0, 32);
+          let name = file.name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '_').replace(/^[^a-zA-Z0-9]+/, '').slice(0, 32);
           if (!name) name = 'reference' + (next.length + 1);
           const base = name;
           let suffix = 2;

@@ -42,14 +42,29 @@ function normalizeModel(value) {
 }
 
 function saveImageDataUrl(dataUrl, destination, label = 'image') {
-  if (typeof dataUrl !== 'string') throw new Error(`A valid ${label} is required.`);
-  const match = /^data:(image\\/[a-z0-9.+-]+);base64,([a-z0-9+/=\\r\\n]+)$/i.exec(dataUrl);
-  if (!match) throw new Error(`The ${label} must be a supported base64 image.`);
-  const mimeType = match[1].toLowerCase();
+  if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) {
+    throw new Error(`A valid ${label} is required.`);
+  }
+
+  const commaIndex = dataUrl.indexOf(',');
+  if (commaIndex < 0) throw new Error(`The ${label} must be a base64 image.`);
+  const [rawMimeType, encoding] = dataUrl.slice(5, commaIndex).split(';');
+  const mimeType = String(rawMimeType || '').toLowerCase();
+  if (encoding !== 'base64') throw new Error(`The ${label} must use base64 encoding.`);
+
   const extension = IMAGE_MIME_EXTENSIONS[mimeType];
   if (!extension) throw new Error(`Unsupported image format for ${label}: ${mimeType}.`);
-  const buffer = Buffer.from(match[2].replace(/\\s/g, ''), 'base64');
-  if (!buffer.length || buffer.length > MAX_IMAGE_BYTES) throw new Error(`${label} must be smaller than 5 MB.`);
+
+  const base64 = dataUrl.slice(commaIndex + 1);
+  if (!base64 || !/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) {
+    throw new Error(`The ${label} contains invalid image data.`);
+  }
+
+  const buffer = Buffer.from(base64, 'base64');
+  if (!buffer.length || buffer.length > MAX_IMAGE_BYTES) {
+    throw new Error(`${label} must be smaller than 5 MB.`);
+  }
+
   fs.mkdirSync(path.dirname(destination), { recursive: true });
   const imagePath = `${destination}.${extension}`;
   fs.writeFileSync(imagePath, buffer);
